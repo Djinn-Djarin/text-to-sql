@@ -37,8 +37,8 @@ class AuthManager:
             return self.user_id
             
         print("=== CropTrac Agent Login ===")
-        email = input("Email [traccrops+Tsowner@gmail.com]: ") or "traccrops+Tsowner@gmail.com"
-        password = getpass.getpass("Password [billTE$T1]: ") or "billTE$T1"
+        email = (input("Email [traccrops+Tsowner@gmail.com]: ") or "traccrops+Tsowner@gmail.com").strip()
+        password = (getpass.getpass("Password [billTE$T1]: ") or "billTE$T1").strip()
         
         try:
             response = requests.post(
@@ -46,6 +46,8 @@ class AuthManager:
                 json={"email": email, "password": password},
                 timeout=10
             )
+            if not response.ok:
+                print(f"\nServer response ({response.status_code}): {response.text}")
             response.raise_for_status()
             auth_data = response.json()
             self.access_token = auth_data.get("success", {}).get("access")

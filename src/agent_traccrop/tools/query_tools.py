@@ -75,11 +75,15 @@ class SQLQueryValidator:
 
 TABLE_SECURITY_CONFIG = {
     # Direct account_id tables
-    "_01_user_management_accountmember": {"type": "direct"},
     "_02_site_site": {"type": "direct"},
     "_03_crop_customcrop": {"type": "direct"},
     "_04_equipment_equipment": {"type": "direct"},
     "_07_spraycard_spraycard": {"type": "direct"},
+
+    # Self-only tables (strictly restricted to app.current_user_id)
+    "_01_user_management_accountmember": {"type": "self", "col": "user_id"},
+    "_01_user_management_userprofile": {"type": "self", "col": "uid"},
+    "_01_user_management_employeeprofile": {"type": "self", "col": "user_id"},
 
     # Global tables (no filtering)
     "_03_crop_globalcrop": {"type": "global"},
@@ -89,8 +93,6 @@ TABLE_SECURITY_CONFIG = {
     "_06_chemical_chemicalcropdata": {"type": "global"},
 
     # Tables requiring JOIN traversal to account_id
-    "_01_user_management_userprofile": {"type": "join", "target": "_01_user_management_accountmember", "source_col": "uid", "target_col": "user_id"},
-    "_01_user_management_employeeprofile": {"type": "join", "target": "_01_user_management_accountmember", "source_col": "user_id", "target_col": "user_id"},
     "_02_site_sitecrop": {"type": "join", "target": "_02_site_site", "source_col": "site_id", "target_col": "sid"},
     "_02_site_sitecropvariety": {"type": "join", "target": "_02_site_sitecrop", "source_col": "site_crop_id", "target_col": "scid"},
     "_03_crop_customvariety": {"type": "direct"}, # Has account_id natively
@@ -101,31 +103,61 @@ TABLE_SECURITY_CONFIG = {
     "_07_spraycard_cropgrowthstage": {"type": "join", "target": "_01_user_management_accountmember", "source_col": "user_id", "target_col": "user_id"},
 }
 
+EXCLUDED_COLUMNS = {
+    "_01_user_management_userprofile": {
+        "password", "is_superuser", "is_staff"
+    }
+}
+
+
 def sync_ai_views():
     """Dynamically generates and executes CREATE VIEW statements based on TABLE_SECURITY_CONFIG."""
-    sql_statements = ["CREATE SCHEMA IF NOT EXISTS ai_views;"]
-    
-    for table, config in TABLE_SECURITY_CONFIG.items():
-        if config["type"] == "direct":
-            sql = f"""CREATE OR REPLACE VIEW ai_views.{table} AS 
-                      SELECT * FROM public.{table} 
-                      WHERE account_id = current_setting('app.account_id', true);"""
-        elif config["type"] == "global":
-            sql = f"""CREATE OR REPLACE VIEW ai_views.{table} AS 
-                      SELECT * FROM public.{table};"""
-        elif config["type"] == "join":
-            target = config["target"]
-            scol = config["source_col"]
-            tcol = config["target_col"]
-            sql = f"""CREATE OR REPLACE VIEW ai_views.{table} AS 
-                      SELECT t.* FROM public.{table} t 
-                      WHERE t.{scol} IN (SELECT {tcol} FROM ai_views.{target});"""
-        sql_statements.append(sql)
-        
     try:
         with pool.connection() as conn:
-            for stmt in sql_statements:
-                conn.execute(stmt)
+            conn.execute("CREATE SCHEMA IF NOT EXISTS ai_views;")
+
+            # Fetch columns for tables that have excluded columns
+            col_map = {}
+            if EXCLUDED_COLUMNS:
+                cur = conn.execute("""
+                    SELECT table_name, column_name
+                    FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                    ORDER BY table_name, ordinal_position;
+                """)
+                for t_name, c_name in cur.fetchall():
+                    if t_name in EXCLUDED_COLUMNS and c_name not in EXCLUDED_COLUMNS[t_name]:
+                        col_map.setdefault(t_name, []).append(c_name)
+
+            for table, config in TABLE_SECURITY_CONFIG.items():
+                if table in col_map:
+                    cols_sql = ", ".join(f'"{c}"' for c in col_map[table])
+                    t_cols_sql = ", ".join(f't."{c}"' for c in col_map[table])
+                    conn.execute(f"DROP VIEW IF EXISTS ai_views.{table} CASCADE;")
+                else:
+                    cols_sql = "*"
+                    t_cols_sql = "t.*"
+
+                if config["type"] == "direct":
+                    sql = f"""CREATE OR REPLACE VIEW ai_views.{table} AS 
+                              SELECT {cols_sql} FROM public.{table} 
+                              WHERE account_id = current_setting('app.account_id', true);"""
+                elif config["type"] == "self":
+                    col = config["col"]
+                    sql = f"""CREATE OR REPLACE VIEW ai_views.{table} AS 
+                              SELECT {cols_sql} FROM public.{table} 
+                              WHERE {col} = current_setting('app.current_user_id', true);"""
+                elif config["type"] == "global":
+                    sql = f"""CREATE OR REPLACE VIEW ai_views.{table} AS 
+                              SELECT {cols_sql} FROM public.{table};"""
+                elif config["type"] == "join":
+                    target = config["target"]
+                    scol = config["source_col"]
+                    tcol = config["target_col"]
+                    sql = f"""CREATE OR REPLACE VIEW ai_views.{table} AS 
+                              SELECT {t_cols_sql} FROM public.{table} t 
+                              WHERE t.{scol} IN (SELECT {tcol} FROM ai_views.{target});"""
+                conn.execute(sql)
             print("Successfully synced AI Secure Views.")
     except Exception as e:
         print(f"Failed to sync AI Views: {e}")

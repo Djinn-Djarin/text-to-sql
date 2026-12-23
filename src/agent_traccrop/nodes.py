@@ -2,11 +2,47 @@ from functools import lru_cache
 from typing import Optional
 from langchain_core.messages import SystemMessage
 from src.agent_traccrop.llm import llm
-from src.agent_traccrop.tools.query_tools import tools
-from src.agent_traccrop.tools.query_tools import validator
+from src.agent_traccrop.tools.query_tools import tools, validator
+from src.agent_traccrop.tools.table_metadata import get_table_catalog_summary
 
 # Bind the tools to the Groq model
 llm_with_tools = llm.bind_tools(tools)
+
+
+def plan_query(state, config):
+    """Create a concise, domain-agnostic execution plan before the SQL agent runs."""
+    messages = state["messages"]
+    available_tables = get_table_catalog_summary(tuple(sorted(validator.allowed_tables)))
+
+    planner_prompt = f"""
+You are a senior database architect and query planner.
+Given the user's request and the available database tables below, write a short, concrete execution plan for the SQL agent.
+
+Available tables:
+{available_tables}
+
+Output ONLY a concise plan with:
+1. Relevant Tables: exact table names needed.
+2. Behind-the-Scenes Steps: step-by-step joins, filters, or aggregations required (remembering `describe_tables` should be called first if column details/sample values are needed).
+3. Edge Cases: any ordering, limits, or distinct-value checks needed.
+Do NOT write SQL queries or call tools. Keep it under 150 words.
+""".strip()
+
+    recent_messages = messages[-6:] if len(messages) > 6 else messages
+    plan_response = llm.invoke([SystemMessage(content=planner_prompt)] + recent_messages)
+    plan_text = plan_response.content if isinstance(plan_response.content, str) else str(plan_response.content)
+
+    # Log the plan cleanly
+    thread_id = config.get("configurable", {}).get("thread_id", "default")
+    import os
+    os.makedirs("log", exist_ok=True)
+    log_filename = f"log/{thread_id}.txt"
+    with open(log_filename, "a", encoding="utf-8") as log_file:
+        log_file.write(f"[PLANNER]: {plan_text}\n\n")
+        log_file.flush()
+
+    return {"plan": plan_text}
+
 
 def call_model(state, config):
     """Invoke the LLM with the conversation history and database context."""
@@ -17,8 +53,9 @@ def call_model(state, config):
     user_name = config.get("configurable", {}).get("user_name", "User")
     account_id = config.get("configurable", {}).get("account_id")
     
-    from src.agent_traccrop.tools.table_metadata import get_table_catalog_summary
     available_tables = get_table_catalog_summary(tuple(sorted(validator.allowed_tables)))
+    plan = state.get("plan") or ""
+    plan_section = f"\nEXECUTION PLAN TO FOLLOW:\n{plan}\n" if plan else ""
     
     system_prompt = f"""
 You are a helpful agricultural assistant. You are assisting {user_name} (User ID: {user_id}).
@@ -26,6 +63,7 @@ The user has access to the Account ID: {account_id}
 
 You have access to the following database tables:
 {available_tables}
+{plan_section}
 
 CRITICAL RULES FOR SQL QUERIES:
 1. You are an autonomous agent. You MUST execute the `query_database` tool yourself.

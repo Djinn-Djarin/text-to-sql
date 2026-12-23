@@ -4,14 +4,11 @@ from langchain_openai import ChatOpenAI
 
 load_dotenv()
 
-# Use ChatOpenAI pointing to Ollama's OpenAI-compatible endpoint.
-# This ensures that tool calling schemas are passed flawlessly to Qwen!
+# Use ChatOpenAI pointing to NVIDIA NIM's OpenAI-compatible endpoint.
 llm = ChatOpenAI(
-    model=os.getenv("MODEL_NAME"),
-    base_url=f'{os.getenv("OLLAMA_URL", "https://little-drinks-smell.loca.lt").rstrip("/")}/v1',
-    api_key="ollama", # Placeholder, required by the client
+    model=os.getenv("MODEL_NAME", "meta/llama-3.1-70b-instruct"),
+    base_url=os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"),
+    api_key=os.getenv("NVIDIA_API_KEY"),
     temperature=0,
-    default_headers={
-        "bypass-tunnel-reminder": "true"
-    }
+    timeout=15,
 )
